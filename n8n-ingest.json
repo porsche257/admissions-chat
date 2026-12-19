@@ -1,0 +1,153 @@
+{
+  "name": "Admissions AI - Ingest (รับเอกสารจากแอดมิน)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ingest",
+        "responseMode": "responseNode",
+        "options": { "allowedOrigins": "*" }
+      },
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "a1000000-0000-4000-8000-0000000000aa"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "k1", "name": "supabase_url", "value": "https://YOUR_PROJECT.supabase.co", "type": "string" },
+            { "id": "k2", "name": "anon_key", "value": "YOUR_SUPABASE_ANON_KEY", "type": "string" },
+            { "id": "k3", "name": "service_key", "value": "YOUR_SUPABASE_SERVICE_ROLE_KEY", "type": "string" },
+            { "id": "k4", "name": "openai_key", "value": "YOUR_OPENAI_API_KEY", "type": "string" }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.supabase_url }}/rest/v1/rpc/auth_info",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $json.anon_key }}" },
+            { "name": "Authorization", "value": "={{ $json.headers.authorization }}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{}",
+        "options": { "response": { "response": { "neverError": true } } }
+      },
+      "id": "a1000000-0000-4000-8000-000000000003",
+      "name": "Check Admin",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose" },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.is_admin }}",
+              "rightValue": "",
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000004",
+      "name": "Is Admin?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { error: 'forbidden' } }}",
+        "options": { "responseCode": 403 }
+      },
+      "id": "a1000000-0000-4000-8000-000000000005",
+      "name": "Respond 403",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [880, 160]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('Config').first().json;\nconst body = $('Webhook').first().json.body;\n\nconst text = String(body.text || '').replace(/\\s+/g, ' ').trim();\nif (!body.document_id) throw new Error('missing document_id');\nif (!text) throw new Error('empty text');\n\n// ตัดเป็นชิ้นตามจำนวนตัวอักษร (ภาษาไทยไม่มีเว้นวรรค จึงไม่ตัดตามคำ)\nconst size = 1000, overlap = 150;\nconst chunks = [];\nfor (let i = 0; i < text.length; i += size - overlap) {\n  const c = text.slice(i, i + size).trim();\n  if (c.length > 20) chunks.push(c);\n  if (i + size >= text.length) break;\n}\n\n// ลบชิ้นเก่าของเอกสารนี้ (กันซ้ำถ้าส่งซ้ำ)\nawait this.helpers.httpRequest({\n  method: 'DELETE',\n  url: cfg.supabase_url + '/rest/v1/document_chunks?document_id=eq.' + body.document_id,\n  headers: { apikey: cfg.service_key, Authorization: 'Bearer ' + cfg.service_key }\n});\n\nlet inserted = 0;\nfor (let i = 0; i < chunks.length; i += 40) {\n  const batch = chunks.slice(i, i + 40);\n  const emb = await this.helpers.httpRequest({\n    method: 'POST',\n    url: 'https://api.openai.com/v1/embeddings',\n    headers: { Authorization: 'Bearer ' + cfg.openai_key },\n    body: { model: 'text-embedding-3-small', input: batch },\n    json: true\n  });\n  const rows = batch.map((content, k) => ({\n    document_id: body.document_id,\n    content,\n    embedding: JSON.stringify(emb.data[k].embedding)\n  }));\n  await this.helpers.httpRequest({\n    method: 'POST',\n    url: cfg.supabase_url + '/rest/v1/document_chunks',\n    headers: { apikey: cfg.service_key, Authorization: 'Bearer ' + cfg.service_key, Prefer: 'return=minimal' },\n    body: rows,\n    json: true\n  });\n  inserted += rows.length;\n}\n\nreturn [{ json: { document_id: body.document_id, chunk_count: inserted } }];"
+      },
+      "id": "a1000000-0000-4000-8000-000000000006",
+      "name": "Chunk, Embed, Save",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, -80]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Config').first().json.supabase_url }}/rest/v1/documents?id=eq.{{ $json.document_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{ $('Config').first().json.service_key }}" },
+            { "name": "Authorization", "value": "=Bearer {{ $('Config').first().json.service_key }}" },
+            { "name": "Prefer", "value": "return=minimal" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status: 'ready', chunk_count: $json.chunk_count }) }}",
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000007",
+      "name": "Mark Ready",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, -80]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true } }}",
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000008",
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1320, -80]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Config", "type": "main", "index": 0 }]] },
+    "Config": { "main": [[{ "node": "Check Admin", "type": "main", "index": 0 }]] },
+    "Check Admin": { "main": [[{ "node": "Is Admin?", "type": "main", "index": 0 }]] },
+    "Is Admin?": {
+      "main": [
+        [{ "node": "Chunk, Embed, Save", "type": "main", "index": 0 }],
+        [{ "node": "Respond 403", "type": "main", "index": 0 }]
+      ]
+    },
+    "Chunk, Embed, Save": { "main": [[{ "node": "Mark Ready", "type": "main", "index": 0 }]] },
+    "Mark Ready": { "main": [[{ "node": "Respond OK", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}

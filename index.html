@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Admissions AI</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand"> Admissions UTK<span>AI</span></div>
+    <button class="new-chat" onclick="newChat()">＋ แชทใหม่</button>
+    <div class="history-title">ประวัติการสนทนา</div>
+    <div id="history"></div>
+    <div class="sidebar-bottom" id="userBox"></div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="top-left">
+        <button class="theme-btn mobile-menu" onclick="document.getElementById('sidebar').classList.toggle('open')">☰</button>
+        <strong>Admissions AI</strong>
+      </div>
+      <div style="display:flex;gap:9px;align-items:center">
+        <button class="theme-btn" onclick="toggleTheme()" id="themeLabel">☾ มืด</button>
+        <span id="authArea"></span>
+      </div>
+    </header>
+
+    <section class="chat-area" id="chatArea">
+      <div class="welcome" id="welcome">
+        <div class="logo">UTK</div>
+        <h1>สวัสดี มีอะไรให้ช่วยไหม?</h1>
+        <p>ผู้ช่วยตอบคำถามด้านการรับสมัครนักศึกษา</p>
+      </div>
+      <div class="messages" id="messages"></div>
+
+      <div class="input-wrap">
+        <div class="input-box">
+          <textarea id="question" rows="1"
+            placeholder="ถามเกี่ยวกับการรับสมัครนักศึกษา..."
+            onkeydown="handleKey(event)"></textarea>
+          <button class="send-btn" onclick="sendMessage()">↑</button>
+        </div>
+        <div class="hint">Admissions AI อาจให้ข้อมูลคลาดเคลื่อนได้ โปรดตรวจสอบกับมหาวิทยาลัยอีกครั้ง</div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="modal" id="loginModal" onclick="closeLoginOutside(event)">
+  <div class="modal-box">
+    <button class="close" onclick="closeLogin()">✕</button>
+    <h2>เข้าสู่ระบบ</h2>
+    <div class="auth-tabs">
+      <button type="button" id="tabLogin" class="active" onclick="setMode('login')">เข้าสู่ระบบ</button>
+      <button type="button" id="tabRegister" onclick="setMode('register')">สมัครสมาชิก</button>
+    </div>
+    <form onsubmit="submitAuth(event)">
+      <label>อีเมล</label>
+      <input type="email" id="authEmail" placeholder="you@example.com" required autocomplete="email">
+      <label>รหัสผ่าน</label>
+      <input type="password" id="authPassword" placeholder="อย่างน้อย 6 ตัวอักษร" minlength="6" required autocomplete="current-password">
+      <div id="authMsg" class="auth-msg"></div>
+      <button type="submit" id="authSubmit">เข้าสู่ระบบ</button>
+    </form>
+    <p class="modal-note">ผู้ดูแลระบบใช้ฟอร์มเดียวกัน ระบบจะพาไปหน้าแดชบอร์ดให้อัตโนมัติ</p>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="config.js"></script>
+<script src="auth.js"></script>
+<script>
+applyTheme(localStorage.getItem('admissions-theme') || 'light');
+
+let AUTH = { session: null, role: null };
+let mode = 'login';
+let chats = [];
+let current = null;
+let busy = false;
+const $ = id => document.getElementById(id);
+
+/* ---------- เริ่มต้น ---------- */
+(async function init() {
+  AUTH = await getAuth();
+  updateUserUI();
+  if (AUTH.session) loadChats(); else openLogin();
+  sb.auth.onAuthStateChange((event) => {
+    if (event === 'SIGNED_OUT') { AUTH = { session: null, role: null }; updateUserUI(); }
+  });
+})();
+
+/* ---------- UI ผู้ใช้ ---------- */
+function updateUserUI() {
+  const area = $('authArea'), box = $('userBox');
+  area.innerHTML = ''; box.innerHTML = '';
+  if (AUTH.session) {
+    if (AUTH.role === 'admin') {
+      const a = document.createElement('a');
+      a.href = 'admin.html'; a.className = 'login-btn link'; a.textContent = 'แดชบอร์ด';
+      area.appendChild(a);
+    }
+    const out = document.createElement('button');
+    out.className = 'login-btn'; out.textContent = 'ออกจากระบบ'; out.onclick = logout;
+    out.style.marginLeft = '9px';
+    area.appendChild(out);
+    const who = document.createElement('div');
+    who.className = 'who';
+    who.textContent = AUTH.session.user.email + (AUTH.role === 'admin' ? ' (แอดมิน)' : '');
+    box.appendChild(who);
+  } else {
+    const b = document.createElement('button');
+    b.className = 'login-btn'; b.textContent = 'เข้าสู่ระบบ'; b.onclick = openLogin;
+    area.appendChild(b);
+  }
+}
+
+/* ---------- Login modal ---------- */
+function openLogin() { $('loginModal').style.display = 'flex'; }
+function closeLogin() { $('loginModal').style.display = 'none'; }
+function closeLoginOutside(e) { if (e.target.id === 'loginModal') closeLogin(); }
+function setMode(m) {
+  mode = m;
+  $('tabLogin').classList.toggle('active', m === 'login');
+  $('tabRegister').classList.toggle('active', m === 'register');
+  $('authSubmit').textContent = m === 'login' ? 'เข้าสู่ระบบ' : 'สมัครสมาชิก';
+  $('authPassword').autocomplete = m === 'login' ? 'current-password' : 'new-password';
+  setMsg('');
+}
+function setMsg(text, ok) {
+  const el = $('authMsg');
+  el.textContent = text; el.className = 'auth-msg' + (ok ? ' ok' : '');
+}
+async function submitAuth(e) {
+  e.preventDefault();
+  const email = $('authEmail').value.trim();
+  const password = $('authPassword').value;
+  const btn = $('authSubmit'); btn.disabled = true; setMsg('');
+  try {
+    if (mode === 'login') {
+      const { error } = await sb.auth.signInWithPassword({ email, password });
+      if (error) return setMsg(thaiAuthError(error));
+    } else {
+      const { data, error } = await sb.auth.signUp({ email, password });
+      if (error) return setMsg(thaiAuthError(error));
+      if (!data.session) return setMsg('สมัครสำเร็จ กรุณายืนยันอีเมลแล้วเข้าสู่ระบบอีกครั้ง', true);
+    }
+    AUTH = await getAuth();
+    if (AUTH.role === 'admin') { location.href = 'admin.html'; return; }
+    closeLogin(); updateUserUI(); loadChats();
+  } finally { btn.disabled = false; }
+}
+async function logout() {
+  await sb.auth.signOut();
+  AUTH = { session: null, role: null };
+  chats = []; current = null;
+  newChat(); renderHistory(); updateUserUI(); openLogin();
+}
+
+/* ---------- ประวัติแชท (เก็บในเครื่อง แยกตามผู้ใช้) ---------- */
+const histKey = () => 'chats:' + AUTH.session.user.id;
+function loadChats() {
+  try { chats = JSON.parse(localStorage.getItem(histKey()) || '[]'); } catch { chats = []; }
+  renderHistory();
+}
+function saveChats() {
+  if (!AUTH.session) return;
+  try { localStorage.setItem(histKey(), JSON.stringify(chats.slice(0, 30))); } catch {}
+}
+function renderHistory() {
+  const h = $('history'); h.innerHTML = '';
+  if (!chats.length) {
+    const d = document.createElement('div');
+    d.className = 'history-item'; d.textContent = 'ยังไม่มีประวัติการสนทนา';
+    h.appendChild(d); return;
+  }
+  chats.forEach(c => {
+    const d = document.createElement('div');
+    d.className = 'history-item' + (current && current.id === c.id ? ' active' : '');
+    d.textContent = c.title; d.onclick = () => loadChat(c.id);
+    h.appendChild(d);
+  });
+}
+function loadChat(id) {
+  current = chats.find(c => c.id === id); if (!current) return;
+  $('welcome').style.display = 'none';
+  $('messages').innerHTML = '';
+  current.messages.forEach(m => setBot(addMessage('', m.role), m.text, m.sources));
+  $('sidebar').classList.remove('open');
+  renderHistory();
+}
+function newChat() {
+  current = null;
+  $('messages').innerHTML = '';
+  $('welcome').style.display = 'block';
+  $('question').value = '';
+  $('sidebar').classList.remove('open');
+  renderHistory();
+}
+
+/* ---------- แชท ---------- */
+function addMessage(text, type) {
+  const row = document.createElement('div');
+  row.className = 'message ' + (type === 'user' ? 'user' : 'bot');
+  if (type !== 'user') {
+    const av = document.createElement('div');
+    av.className = 'avatar'; av.textContent = '✳'; row.appendChild(av);
+  }
+  const content = document.createElement('div');
+  content.className = 'message-content'; content.textContent = text;
+  row.appendChild(content);
+  $('messages').appendChild(row);
+  $('chatArea').scrollTop = $('chatArea').scrollHeight;
+  return content;
+}
+function setBot(el, text, sources) {
+  el.textContent = text;
+  if (sources && sources.length) {
+    const s = document.createElement('div');
+    s.className = 'sources'; s.textContent = 'แหล่งข้อมูล: ' + sources.join(', ');
+    el.appendChild(s);
+  }
+  $('chatArea').scrollTop = $('chatArea').scrollHeight;
+}
+async function sendMessage() {
+  const input = $('question');
+  const text = input.value.trim();
+  if (!text || busy) return;
+  if (!AUTH.session) { openLogin(); return; }
+  busy = true;
+  $('welcome').style.display = 'none';
+
+  if (!current) {
+    current = { id: String(Date.now()), title: text.slice(0, 40), messages: [] };
+    chats.unshift(current);
+  }
+  const history = current.messages.slice(-6).map(m => ({
+    role: m.role === 'user' ? 'user' : 'assistant', content: m.text
+  }));
+  current.messages.push({ role: 'user', text });
+  addMessage(text, 'user');
+  input.value = ''; input.style.height = 'auto';
+  const pending = addMessage('กำลังค้นหาคำตอบ...', 'bot');
+
+  try {
+    const { data: { session } } = await sb.auth.getSession();
+    if (!session) throw new Error('401');
+    const res = await fetch(CONFIG.N8N_CHAT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + session.access_token },
+      body: JSON.stringify({ question: text, history })
+    });
+    if (res.status === 401) throw new Error('401');
+    if (!res.ok) throw new Error(String(res.status));
+    const data = await res.json();
+    const answer = data.answer || 'ขออภัย ไม่สามารถสร้างคำตอบได้';
+    setBot(pending, answer, data.sources);
+    current.messages.push({ role: 'bot', text: answer, sources: data.sources || [] });
+  } catch (err) {
+    const msg = err.message === '401'
+      ? 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่'
+      : 'ขออภัย ระบบขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้ง';
+    setBot(pending, msg);
+    if (err.message === '401') openLogin();
+  }
+  saveChats(); renderHistory(); busy = false;
+}
+function handleKey(e) {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+}
+$('question').addEventListener('input', function () {
+  this.style.height = 'auto';
+  this.style.height = Math.min(this.scrollHeight, 140) + 'px';
+});
+</script>
+</body>
+</html>

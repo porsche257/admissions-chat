@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>แดชบอร์ดผู้ดูแล | Admissions AI</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="admin-page">
+<div id="gate" class="gate">กำลังตรวจสอบสิทธิ์...</div>
+
+<div id="adminApp" style="display:none">
+  <header class="topbar">
+    <div class="top-left"><strong>Admissions AI · แดชบอร์ดผู้ดูแล</strong></div>
+    <div style="display:flex;gap:9px;align-items:center">
+      <button class="theme-btn" onclick="toggleTheme()" id="themeLabel">☾ มืด</button>
+      <a class="login-btn link" href="index.html">ไปหน้าแชท</a>
+      <button class="login-btn" onclick="logout()">ออกจากระบบ</button>
+    </div>
+  </header>
+
+  <div class="admin-wrap">
+    <div class="stats">
+      <div class="stat"><div class="stat-num" id="statDocs">0</div><div class="stat-label">เอกสารทั้งหมด</div></div>
+      <div class="stat"><div class="stat-num" id="statReady">0</div><div class="stat-label">พร้อมใช้งาน</div></div>
+      <div class="stat"><div class="stat-num" id="statChunks">0</div><div class="stat-label">ชิ้นข้อมูลที่แชทบอทค้นหาได้</div></div>
+    </div>
+
+    <section class="card">
+      <h2>อัปโหลดเอกสารให้แชทบอท</h2>
+      <p class="muted">รองรับ PDF (ที่เป็นข้อความ), DOCX, TXT, MD, CSV · ระบบจะแยกข้อความ ตัดเป็นชิ้น และสร้างดัชนีให้แชทบอทใช้ตอบ</p>
+      <div class="dropzone" id="dropzone">
+        <div class="dz-icon">⬆</div>
+        <div>ลากไฟล์มาวางที่นี่ หรือ <u>คลิกเพื่อเลือกไฟล์</u></div>
+        <input type="file" id="fileInput" multiple accept=".pdf,.docx,.txt,.md,.csv" hidden>
+      </div>
+      <div id="queue" class="queue"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>เอกสารในระบบ</h2>
+        <button class="theme-btn" onclick="loadDocs()">↻ รีเฟรช</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>ชื่อไฟล์</th><th>สถานะ</th><th>ชิ้นข้อมูล</th><th>อัปโหลดเมื่อ</th><th></th></tr></thead>
+          <tbody id="docRows"><tr><td colspan="5" class="muted">กำลังโหลด...</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
+<script src="config.js"></script>
+<script src="auth.js"></script>
+<script>
+applyTheme(localStorage.getItem('admissions-theme') || 'light');
+pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+const $ = id => document.getElementById(id);
+let AUTH;
+
+/* ---------- ตรวจสิทธิ์ (การป้องกันจริงอยู่ที่ RLS ใน Supabase) ---------- */
+(async function init() {
+  AUTH = await getAuth();
+  if (!AUTH.session || AUTH.role !== 'admin') { location.replace('index.html'); return; }
+  $('gate').style.display = 'none';
+  $('adminApp').style.display = 'block';
+  loadDocs();
+})();
+
+async function logout() {
+  await sb.auth.signOut();
+  location.replace('index.html');
+}
+
+/* ---------- รายการเอกสาร ---------- */
+function fmtDate(s) {
+  return new Date(s).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' });
+}
+const STATUS = {
+  processing: ['กำลังประมวลผล', 'warn'],
+  ready: ['พร้อมใช้งาน', 'ok'],
+  error: ['ผิดพลาด', 'bad']
+};
+async function loadDocs() {
+  const { data, error } = await sb.from('documents').select('*').order('created_at', { ascending: false });
+  const tb = $('docRows'); tb.innerHTML = '';
+  if (error) { tb.innerHTML = '<tr><td colspan="5" class="muted">โหลดข้อมูลไม่สำเร็จ: ' + error.message.replace(/</g, '&lt;') + '</td></tr>'; return; }
+  $('statDocs').textContent = data.length;
+  $('statReady').textContent = data.filter(d => d.status === 'ready').length;
+  $('statChunks').textContent = data.reduce((n, d) => n + (d.chunk_count || 0), 0);
+  if (!data.length) { tb.innerHTML = '<tr><td colspan="5" class="muted">ยังไม่มีเอกสาร</td></tr>'; return; }
+  data.forEach(d => {
+    const tr = document.createElement('tr');
+    const name = document.createElement('td'); name.textContent = d.filename;
+    const st = document.createElement('td');
+    const badge = document.createElement('span');
+    const [label, cls] = STATUS[d.status] || [d.status, 'warn'];
+    badge.className = 'badge ' + cls; badge.textContent = label; st.appendChild(badge);
+    const cnt = document.createElement('td'); cnt.textContent = d.chunk_count;
+    const dt = document.createElement('td'); dt.textContent = fmtDate(d.created_at);
+    const act = document.createElement('td');
+    const del = document.createElement('button');
+    del.className = 'danger-btn'; del.textContent = 'ลบ'; del.onclick = () => deleteDoc(d);
+    act.appendChild(del);
+    tr.append(name, st, cnt, dt, act);
+    tb.appendChild(tr);
+  });
+}
+async function deleteDoc(d) {
+  if (!confirm('ลบ "' + d.filename + '" ? แชทบอทจะไม่ใช้ข้อมูลนี้อีก')) return;
+  if (d.storage_path) await sb.storage.from('documents').remove([d.storage_path]);
+  const { error } = await sb.from('documents').delete().eq('id', d.id);
+  if (error) alert('ลบไม่สำเร็จ: ' + error.message);
+  loadDocs();
+}
+
+/* ---------- ดึงข้อความจากไฟล์ ---------- */
+async function extractText(file) {
+  const ext = file.name.split('.').pop().toLowerCase();
+  if (ext === 'pdf') {
+    const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+    let out = '';
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const tc = await page.getTextContent();
+      out += tc.items.map(it => it.str).join(' ') + '\n';
+    }
+    return out;
+  }
+  if (ext === 'docx') {
+    const r = await mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() });
+    return r.value;
+  }
+  return await file.text();
+}
+
+/* ---------- อัปโหลด ---------- */
+function queueItem(name) {
+  const el = document.createElement('div');
+  el.className = 'queue-item';
+  const n = document.createElement('span'); n.textContent = name;
+  const s = document.createElement('span'); s.className = 'muted'; s.textContent = 'รอคิว...';
+  el.append(n, s); $('queue').appendChild(el);
+  return t => { s.textContent = t; };
+}
+
+async function processFile(file) {
+  const say = queueItem(file.name);
+  let docId = null;
+  try {
+    say('กำลังอ่านข้อความ...');
+    const text = (await extractText(file)).trim();
+    if (text.length < 20) throw new Error('ไม่พบข้อความในไฟล์ (ถ้าเป็น PDF สแกน ต้องทำ OCR ก่อน)');
+
+    say('กำลังบันทึกไฟล์...');
+    const { data: doc, error: e1 } = await sb.from('documents')
+      .insert({ filename: file.name, uploaded_by: AUTH.session.user.id })
+      .select().single();
+    if (e1) throw e1;
+    docId = doc.id;
+
+    const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const path = docId + '/original.' + ext;
+    const { error: e2 } = await sb.storage.from('documents').upload(path, file, { upsert: true });
+    if (e2) throw e2;
+    await sb.from('documents').update({ storage_path: path }).eq('id', docId);
+
+    say('กำลังสร้างดัชนีให้แชทบอท (อาจใช้เวลาสักครู่)...');
+    const { data: { session } } = await sb.auth.getSession();
+    const res = await fetch(CONFIG.N8N_INGEST_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + session.access_token },
+      body: JSON.stringify({ document_id: docId, filename: file.name, text })
+    });
+    if (!res.ok) throw new Error('n8n ตอบกลับ ' + res.status);
+    say('✓ เสร็จแล้ว');
+  } catch (err) {
+    say('✗ ' + (err.message || err));
+    if (docId) await sb.from('documents').update({ status: 'error' }).eq('id', docId);
+  }
+}
+
+async function handleFiles(files) {
+  for (const f of files) await processFile(f);   // ทีละไฟล์ ลดภาระ n8n
+  loadDocs();
+}
+
+const dz = $('dropzone'), fi = $('fileInput');
+dz.onclick = () => fi.click();
+fi.onchange = () => { handleFiles([...fi.files]); fi.value = ''; };
+['dragenter', 'dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('drag'); }));
+['dragleave', 'drop'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove('drag'); }));
+dz.addEventListener('drop', e => handleFiles([...e.dataTransfer.files]));
+</script>
+</body>
+</html>
