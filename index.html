@@ -86,7 +86,7 @@ const $ = id => document.getElementById(id);
 (async function init() {
   AUTH = await getAuth();
   updateUserUI();
-  if (AUTH.session) loadChats(); else openLogin();
+  loadChats();
   sb.auth.onAuthStateChange((event) => {
     if (event === 'SIGNED_OUT') { AUTH = { session: null, role: null }; updateUserUI(); }
   });
@@ -156,17 +156,16 @@ async function logout() {
   await sb.auth.signOut();
   AUTH = { session: null, role: null };
   chats = []; current = null;
-  newChat(); renderHistory(); updateUserUI(); openLogin();
+  newChat(); loadChats(); updateUserUI();
 }
 
 /* ---------- ประวัติแชท (เก็บในเครื่อง แยกตามผู้ใช้) ---------- */
-const histKey = () => 'chats:' + AUTH.session.user.id;
+const histKey = () => 'chats:' + (AUTH.session ? AUTH.session.user.id : 'guest');
 function loadChats() {
   try { chats = JSON.parse(localStorage.getItem(histKey()) || '[]'); } catch { chats = []; }
   renderHistory();
 }
 function saveChats() {
-  if (!AUTH.session) return;
   try { localStorage.setItem(histKey(), JSON.stringify(chats.slice(0, 30))); } catch {}
 }
 function renderHistory() {
@@ -228,7 +227,6 @@ async function sendMessage() {
   const input = $('question');
   const text = input.value.trim();
   if (!text || busy) return;
-  if (!AUTH.session) { openLogin(); return; }
   busy = true;
   $('welcome').style.display = 'none';
 
@@ -246,10 +244,11 @@ async function sendMessage() {
 
   try {
     const { data: { session } } = await sb.auth.getSession();
-    if (!session) throw new Error('401');
+    const headers = { 'Content-Type': 'application/json' };
+    if (session) headers['Authorization'] = 'Bearer ' + session.access_token;
     const res = await fetch(CONFIG.N8N_CHAT_URL, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + session.access_token },
+      headers,
       body: JSON.stringify({ question: text, history })
     });
     if (res.status === 401) throw new Error('401');
