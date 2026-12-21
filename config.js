@@ -3,6 +3,6 @@
 window.CONFIG = {
   SUPABASE_URL: 'https://erhmzdjldeuezhwjifvi.supabase.co',
   SUPABASE_ANON_KEY: 'sb_publishable_UOcTH26UyruguJ8ADCxfEw_mx7ZB0J-',
-    N8N_CHAT_URL: 'http://localhost:5678/webhook/chat',
+  N8N_CHAT_URL: 'http://localhost:5678/webhook/chat',
   N8N_INGEST_URL: 'http://localhost:5678/webhook/ingest'
 };
